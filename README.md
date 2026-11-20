@@ -74,11 +74,26 @@ Use `python run.py --port 9000` for another port, or `--no-browser` to skip open
 > ⏳ **First run** downloads the models (Whisper, MPNet, cross-encoder).
 > This can take a few minutes depending on your connection; later runs use the cache.
 
+### Using an NVIDIA GPU (optional, ~3× faster speech processing)
+
+`pip install -r requirements.txt` installs the CPU-only PyTorch on Windows. If you have an NVIDIA GPU,
+swap in the CUDA build (a ~2.9 GB download):
+
+```bash
+pip install --force-reinstall --no-deps torch==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+python -c "import torch; print(torch.cuda.is_available())"   # should print True
+```
+
+VideoRAG then runs Whisper, the search models and CLIP on the GPU automatically. On a GTX 1650 an
+18.5-minute lecture indexed its speech in **61 s instead of ~200 s**. Slide text (OCR) stays on the CPU,
+where it is faster, so the optional visual pass takes about as long as before (~3 min for that lecture).
+
 ### How to use
 
 1. **Drop lecture videos** (`.mp4`, `.mkv`, `.webm`, `.mov`, `.avi`) onto the page. Processing starts automatically:
    VideoRAG extracts the audio, transcribes it, and indexes every sentence. On a typical laptop CPU this runs at roughly
-   **5× real time** (a 1-hour lecture takes about 12 minutes); a CUDA GPU is used automatically if available.
+   **5× real time** (a 1-hour lecture takes about 12 minutes), or about **18× real time** with an NVIDIA GPU
+   (see [Using an NVIDIA GPU](#using-an-nvidia-gpu-optional-3-faster-speech-processing)).
 2. **Open a lecture** and search in natural language: a topic (*"eigenvalues"*) to find where it is explained,
    or a question (*"why does gradient descent converge?"*) to jump to the answer. Press `/` to focus the search box.
 3. **Click a result** to play from that moment. The matching sentence is highlighted.
