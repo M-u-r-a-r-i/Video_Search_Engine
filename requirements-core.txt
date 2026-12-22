@@ -1,0 +1,8 @@
+# Speech indexing, retrieval, and the local web server.
+fastapi==0.162.2
+uvicorn==0.40.0
+faster-whisper==1.2.1
+sentence-transformers==5.2.2
+transformers==5.1.0
+torch==2.10.0
+numpy>=1.26

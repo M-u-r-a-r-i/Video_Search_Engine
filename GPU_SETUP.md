@@ -13,8 +13,10 @@ nvidia-smi
 ```
 
 Look at **CUDA Version** in the top-right corner (here: 13.3). That's the *newest*
-CUDA your driver supports. Any build up to that version works. You do **not** need to install the
-CUDA Toolkit or cuDNN yourself: the pip wheels below bundle what they need.
+CUDA version reported by the driver. A usable configuration also depends on the
+GPU architecture and the libraries required by each inference engine. Verify
+PyTorch and CTranslate2 separately; a successful PyTorch check does not establish
+that all Whisper runtime libraries are available.
 
 ## 2. Install PyTorch with CUDA (the step that's easy to miss)
 
@@ -38,7 +40,10 @@ Everything then runs on the CPU, with no error message. Install from PyTorch's o
 .venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
 ```
 
-You should see `2.10.0+cu128 True NVIDIA GeForce GTX 1650`. If it says `+cpu` or `False`, step 2 didn't take.
+The original test machine reported `2.10.0+cu128 True NVIDIA GeForce GTX 1650`.
+If CUDA is unavailable, inspect both the installed build and driver/device support.
+These are historical setup notes; hardware performance numbers were not rerun
+during the restructuring. See [operations](docs/operations.md) for dependency scope.
 
 To make it repeatable in a project, add a `requirements-gpu.txt`:
 

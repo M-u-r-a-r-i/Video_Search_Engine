@@ -1,6 +1,6 @@
 import { h, fmt, toast } from "../dom.js";
 import { api } from "../api.js";
-import { app, viewToken, parseHash, setHashParams, refreshRoute } from "../navigation.js";
+import { app, viewToken, parseHash, setHashParams, setSearchQuery, refreshRoute } from "../navigation.js";
 import { renderResults, processingBox } from "../components/results.js";
 
 const EXAMPLES = ["Try a topic: “recursion”", "Or a question: “why does it converge?”"];
@@ -89,7 +89,7 @@ export async function renderLecture(id, params, token) {
       if (v.visual === "processing") pollVisual();
       else if (v.visual === "on") {
         toast("Slide & visual search is ready.");
-        if (input.value.trim()) run(input.value);
+        if (input.value.trim()) run(input.value, { preserveTime: true });
       }
     } catch { pollVisual(); }
   }, 2000);
@@ -104,22 +104,24 @@ export async function renderLecture(id, params, token) {
     const p = parseHash().params; p.set("t", Math.floor(t)); setHashParams(`/v/${id}`, p);
   };
 
-  const run = async (q) => {
+  let searchRequest = 0;
+  const run = async (q, options = {}) => {
     q = q.trim();
     if (!q) return;
+    const request = ++searchRequest;
     input.value = q;
     button.disabled = true;
     results.replaceChildren(h("p", { class: "muted" }, h("span", { class: "spinner" }), "  Searching…"));
-    const p = parseHash().params; p.set("q", q); p.delete("t"); setHashParams(`/v/${id}`, p);
+    setSearchQuery(`/v/${id}`, q, options);
     try {
       const data = await api(`/api/videos/${id}/search?q=${encodeURIComponent(q)}`);
-      if (token !== viewToken) return;
+      if (token !== viewToken || request !== searchRequest) return;
       renderResults(results, data, seek, id);
     } catch (err) {
-      if (token !== viewToken) return;
+      if (token !== viewToken || request !== searchRequest) return;
       results.replaceChildren(h("p", { class: "banner" }, `Search failed: ${err.message}`));
     } finally {
-      button.disabled = false;
+      if (token === viewToken && request === searchRequest) button.disabled = false;
     }
   };
 
@@ -132,7 +134,7 @@ export async function renderLecture(id, params, token) {
   if (!Number.isNaN(startAt)) {
     player.addEventListener("loadedmetadata", () => { player.currentTime = startAt; }, { once: true });
   }
-  if (params.get("q")) run(params.get("q"));
+  if (params.get("q")) run(params.get("q"), { preserveTime: true });
   else if (searchable) input.focus();
 }
 

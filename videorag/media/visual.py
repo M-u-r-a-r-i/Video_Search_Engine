@@ -151,6 +151,8 @@ def extract_keyframes(
             f["workdir"] = work
         if on_progress:
             on_progress(1.0)
+        if not frames:
+            shutil.rmtree(work, ignore_errors=True)
         return frames
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)

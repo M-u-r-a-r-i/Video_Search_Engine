@@ -213,3 +213,9 @@ def transcript(video_id: str) -> list[dict]:
         return [dict(r) for r in conn.execute(
             "SELECT start, end, text FROM sentences WHERE video_id = ? ORDER BY idx",
             (video_id,))]
+
+
+def update_video_path(video_id: str, path: str) -> None:
+    """Restore playback when a missing indexed video is uploaded again."""
+    with _connect() as conn:
+        conn.execute("UPDATE videos SET path = ? WHERE id = ?", (path, video_id))

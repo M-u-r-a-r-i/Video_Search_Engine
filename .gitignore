@@ -21,6 +21,7 @@ temp_data/
 *.webm
 *.mov
 *.avi
+*.m4v
 
 # ---- Model / HF caches ----
 .cache/

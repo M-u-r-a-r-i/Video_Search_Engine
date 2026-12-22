@@ -1,0 +1,4 @@
+# Optional visual analysis; install alongside requirements-core.txt.
+rapidocr==3.10.0
+onnxruntime==1.24.1
+Pillow==12.1.1

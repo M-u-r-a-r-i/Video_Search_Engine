@@ -1,0 +1,6 @@
+# Optional direct-dependency snapshot from the tested Python 3.14 environment.
+# Not a full transitive lock or a compatibility claim for older Python versions.
+# Use with: pip install -r requirements-dev.txt -c constraints-tested.txt
+numpy==2.4.2
+pytest==9.2.0
+httpx==0.28.1

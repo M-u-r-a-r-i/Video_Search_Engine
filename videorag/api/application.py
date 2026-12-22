@@ -21,6 +21,8 @@ import mimetypes
 import os
 import re
 import shutil
+import threading
+from pathlib import Path
 import uuid
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -28,6 +30,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from videorag.search import store
+from videorag.storage import repository
 from videorag.services.jobs import JobManager
 from videorag.config import FRAMES_DIR, WEB_DIR, VIDEO_DIR
 
@@ -41,6 +44,8 @@ def _check_id(video_id: str) -> None:
 
 
 def create_app(jobs: JobManager | None = None) -> FastAPI:
+    mutations = threading.RLock()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         manager = jobs if jobs is not None else JobManager()
@@ -83,10 +88,12 @@ def create_app(jobs: JobManager | None = None) -> FastAPI:
     # ------------------------------------------------------------------ library
     @app.get("/api/videos")
     def list_videos() -> list[dict]:
-        ready = [_status(v["id"]) for v in store.list_videos()]
+        ready = [status for v in store.list_videos() if (status := _status(v["id"]))]
         ready_ids = {v["id"] for v in ready}
-        pending = [_status(j["video_id"]) for j in app.state.jobs.active()
-                   if j["video_id"] not in ready_ids]
+        pending = [status for j in app.state.jobs.active()
+                   if j["video_id"] not in ready_ids
+                   and (status := _status(j["video_id"]))
+                   and status["status"] != "ready"]
         pending.sort(key=lambda v: v["submitted_at"], reverse=True)
         return pending + ready
 
@@ -131,30 +138,47 @@ def create_app(jobs: JobManager | None = None) -> FastAPI:
             raise HTTPException(400, "The uploaded file is empty.")
 
         video_id = digest.hexdigest()[:16]
-        path = os.path.join(VIDEO_DIR, video_id + ext)
-        if os.path.exists(path):
-            _remove(tmp_path)
-        else:
-            os.replace(tmp_path, path)
+        return await asyncio.to_thread(_accept_upload, video_id, tmp_path, ext, name, visual)
 
-        if not store.is_indexed(video_id):
-            app.state.jobs.submit(video_id, path, name, visual=visual)
-        elif visual and not store.has_visual(video_id):
-            app.state.jobs.submit(video_id, path, name, audio=False, visual=True)
-        return _status(video_id)
+    def _accept_upload(video_id: str, tmp_path: str, ext: str, name: str, visual: bool) -> dict:
+        # Serialize finalization against uploads, visual requests, and deletion.
+        # The body has already streamed to disk; no lock spans network awaits.
+        try:
+            with mutations:
+                video = store.get_video(video_id)
+                job = app.state.jobs.get(video_id)
+                known = video or job
+                path = known["path"] if known else None
+                if not path or not os.path.isfile(path):
+                    # Reuse a finalized upload left by an interrupted request, even
+                    # when its extension differs from this request's filename.
+                    copies = _uploaded_copies(video_id)
+                    path = str(copies[0]) if copies else os.path.join(VIDEO_DIR, video_id + ext)
+                    if not os.path.isfile(path):
+                        os.replace(tmp_path, path)
+                    if video:
+                        repository.update_video_path(video_id, path)
+                if not video:
+                    app.state.jobs.submit(video_id, path, name, visual=visual)
+                elif visual and not store.has_visual(video_id):
+                    app.state.jobs.submit(video_id, path, video["name"], audio=False, visual=True)
+                return _status(video_id)
+        finally:
+            _remove(tmp_path)
 
     @app.post("/api/videos/{video_id}/visual", status_code=202)
     def enable_visual(video_id: str) -> dict:
         """Add visual search to a lecture that was processed without it."""
         _check_id(video_id)
-        video = store.get_video(video_id)
-        if video is None:
-            raise HTTPException(409, "This video is not ready yet.")
-        if not os.path.exists(video["path"]):
-            raise HTTPException(404, "Video file not found")
-        if not video["visual"]:
-            app.state.jobs.submit(video_id, video["path"], video["name"], audio=False, visual=True)
-        return _status(video_id)
+        with mutations:
+            video = store.get_video(video_id)
+            if video is None:
+                raise HTTPException(409, "This video is not ready yet.")
+            if not os.path.exists(video["path"]):
+                raise HTTPException(404, "Video file not found")
+            if not video["visual"]:
+                app.state.jobs.submit(video_id, video["path"], video["name"], audio=False, visual=True)
+            return _status(video_id)
 
     @app.get("/api/videos/{video_id}/frames/{frame}.jpg")
     def frame_image(video_id: str, frame: int) -> FileResponse:
@@ -167,17 +191,20 @@ def create_app(jobs: JobManager | None = None) -> FastAPI:
     @app.delete("/api/videos/{video_id}", status_code=204)
     def delete(video_id: str) -> None:
         _check_id(video_id)
-        job = app.state.jobs.get(video_id)
-        if job and job["status"] in ("queued", "processing"):
-            raise HTTPException(409, "This video is still being processed.")
-        video = store.get_video(video_id)
-        if video is None and job is None:
-            raise HTTPException(404, "Video not found")
-        path = video["path"] if video else job["path"]
-        store.delete_video(video_id)
-        app.state.jobs.forget(video_id)
-        _remove(path)
-        shutil.rmtree(os.path.join(FRAMES_DIR, video_id), ignore_errors=True)
+        with mutations:
+            job = app.state.jobs.get(video_id)
+            if job and job["status"] in ("queued", "processing"):
+                raise HTTPException(409, "This video is still being processed.")
+            video = store.get_video(video_id)
+            if video is None and job is None:
+                raise HTTPException(404, "Video not found")
+            path = video["path"] if video else job["path"]
+            store.delete_video(video_id)
+            app.state.jobs.forget(video_id)
+            _remove(path)
+            for copy in _uploaded_copies(video_id):
+                _remove(str(copy))
+            shutil.rmtree(os.path.join(FRAMES_DIR, video_id), ignore_errors=True)
 
     # ------------------------------------------------------------------ playback
     @app.get("/api/videos/{video_id}/file")
@@ -218,3 +245,9 @@ def _remove(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def _uploaded_copies(video_id: str) -> list[Path]:
+    """Only app-owned media files for a validated content ID, never staging files."""
+    return sorted(path for path in Path(VIDEO_DIR).glob(video_id + ".*")
+                  if path.is_file() and path.suffix.lower() in ALLOWED_EXTENSIONS)

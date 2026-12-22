@@ -35,8 +35,8 @@ def fake_pipeline(video_id, path, name, report, audio=True, visual=False):
         content = f.read()
     if audio:
         report("Transcribing speech", 0.5)
-        if content.startswith(b"NOAUDIO"):
-            raise ProcessingError("This video has no audio track, so there is no speech to search.")
+        if content.startswith(b"CORRUPT"):
+            raise ProcessingError("This file could not be read as a video.")
         if content.startswith(b"CRASH"):
             raise RuntimeError("boom")
         sentences = [] if content.startswith(b"SILENT") else LECTURE

@@ -44,16 +44,17 @@ using those internal imports must update them to the paths above.
 
 The default data directory remains `data/`. Set `VIDEORAG_DATA_DIR` before
 starting Python to override it. Existing SQLite databases, uploaded videos,
-and thumbnails require no migration for the package move. Browser files remain
+and thumbnails keep their existing format. Startup adds the durable job table. Browser files remain
 in `web/` and continue to be served at `/static`.
 
-Jobs and embedding caches are process-local. The current application is designed
-for a single server process. FastAPI lifespan starts its worker and drains all
+Accepted jobs and errors persist in SQLite; embedding caches remain process-local.
+The current application is designed for a single server process. FastAPI lifespan starts its worker and drains all
 accepted work on shutdown. New jobs are rejected once shutdown begins.
 Constructing a JobManager or application does not spawn a thread. Direct service
 callers can start on first submission and must call `shutdown()` when finished.
 Graceful shutdown can wait for a long indexing job; it does not forcibly cancel
-FFmpeg or inference. Durable restart recovery remains a Phase 4 task.
+FFmpeg or inference. Interrupted jobs recover from the first incomplete stage;
+failed jobs remain visible for an explicit retry. See [operations](operations.md).
 
 ## Verification
 

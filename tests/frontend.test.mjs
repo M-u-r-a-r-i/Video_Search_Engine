@@ -54,6 +54,10 @@ test("navigation preserves encoded query parameters and invalidates old views", 
   assert.equal(params.get("q"), "why?");
   nav.setHashParams(path, params);
   assert.equal(replaced, "#/v/0123456789abcdef?q=why%3F&t=29");
+  nav.setSearchQuery(path, "why?", { preserveTime: true });
+  assert.equal(replaced, "#/v/0123456789abcdef?q=why%3F&t=29");
+  nav.setSearchQuery(path, "new topic");
+  assert.equal(replaced, "#/v/0123456789abcdef?q=new+topic");
   const previous = nav.beginView();
   assert.equal(nav.beginView(), previous + 1);
   assert.equal(nav.viewToken, previous + 1);

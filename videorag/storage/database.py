@@ -7,6 +7,10 @@ from contextlib import contextmanager
 from videorag import config
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS processing_jobs (
+    video_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS videos (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL,

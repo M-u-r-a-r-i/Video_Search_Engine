@@ -13,13 +13,13 @@ machine.
 
 - **Second-accurate results.** Whisper word timestamps let every result jump to the start of the sentence that answers your question, not to a 30-second block.
 - **Understands questions, not just keywords.** Meaning-based search (`all-mpnet-base-v2`) finds answers even when you phrase things differently from the lecturer.
-- **Never misses exact terms.** Keyword search (SQLite FTS5 / BM25) runs alongside, so names, formulas and jargon are always matched.
+- **Keyword and meaning search together.** SQLite FTS5 / BM25 also retrieves names, formulas, and jargon present in the transcript.
 - **Reranked for relevance.** A cross-encoder (`ms-marco-MiniLM-L-12-v2`) picks the best passage and the best sentence inside it.
 - **Explanations, not just mentions.** Search for a topic like *"gradient descent"* and you land where the lecturer starts explaining it, shown as one section (e.g. *Explained here · 12:04 – 15:30*), with passing mentions labelled separately below.
 - **Honest confidence.** Results are labelled *strong* or *weak* instead of being silently hidden, so a correct answer never disappears.
 - **A real website, running on your PC.** Drag in lectures, watch them process live, and search beside the player. Clicking a result seeks instantly, and every search can be shared as a link to the exact moment.
 - **Optional slide & visual search.** Turn it on for slide-heavy lectures and VideoRAG also reads text on slides and the board (OCR) and matches pictures by description (CLIP), e.g. *"Bayes theorem"* written on a slide or *"a graph of a sine wave"*. Off by default, so plain lectures stay fast.
-- **Built for long lectures.** No upload size limit; lectures queue up and process in the background.
+- **Built for long lectures.** No upload size limit; lectures queue up and process in the background. Accepted jobs survive restarts and resume incomplete stages.
 - **Runs locally.** No API keys, no cloud; your videos never leave your machine.
 - **Measured accuracy.** A benchmark script ships with the repo (see [Accuracy](#-accuracy)).
 
@@ -113,11 +113,14 @@ Matches appear under **"Shown on screen"** with a thumbnail of the frame. Speech
 the visual pass is still running. It is opt-in because it adds processing time: on a laptop CPU it took
 **~160 s for an 18.5-minute video** (on top of ~200 s for speech), and less for lectures whose slides change rarely.
 
-Everything you process stays in your library. Uploading the same lecture again (even renamed) reuses its index instantly.
+Everything you process stays in your library. Uploading the same lecture again (even renamed or with a different extension) reuses its index and stored file. Videos with no audio track can still be searched visually.
 
 ---
 
 ## 📊 Accuracy
+
+The tables below are historical measurements, not a rerun of the restructured code.
+See [benchmarking](docs/benchmarking.md) for current metric definitions and reproducible runs.
 
 Measured with [`benchmarks/run_benchmark.py`](benchmarks/run_benchmark.py) on an 18.5-minute
 educational video, using 28 student-style questions, 11 topic searches and 3 off-topic questions:
@@ -252,3 +255,5 @@ Python · FastAPI · FFmpeg · faster-whisper · sentence-transformers · CLIP �
 
 Developer architecture: [docs/architecture.md](docs/architecture.md).
 Phase plan: [docs/restructuring.md](docs/restructuring.md).
+Dependency sets, restart recovery, and maintenance: [docs/operations.md](docs/operations.md).
+Documentation index: [docs/README.md](docs/README.md).

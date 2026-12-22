@@ -17,3 +17,10 @@ export function setHashParams(path, params) {
   history.replaceState(null, "", `#${path}${q ? "?" + q : ""}`);
 }
 
+export function setSearchQuery(path, query, { preserveTime = false } = {}) {
+  const params = parseHash().params;
+  params.set("q", query);
+  if (!preserveTime) params.delete("t");
+  setHashParams(path, params);
+}
+

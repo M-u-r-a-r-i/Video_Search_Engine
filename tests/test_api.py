@@ -42,6 +42,38 @@ def test_same_video_uploaded_again_is_instant_and_not_duplicated(client):
     assert len(client.get("/api/videos").json()) == 1
 
 
+def test_duplicate_extensions_share_file_and_delete_cleans_legacy_copies(client):
+    vid = upload(client, filename="a.mp4").json()["id"]
+    assert client.jobs.wait_idle()
+    assert upload(client, filename="a.mkv").json()["id"] == vid
+    assert len(list(Path(api.VIDEO_DIR).iterdir())) == 1
+    # Earlier versions could leave this extra app-owned file behind.
+    Path(api.VIDEO_DIR, vid + ".mkv").write_bytes(b"old duplicate")
+    assert client.delete(f"/api/videos/{vid}").status_code == 204
+    assert list(Path(api.VIDEO_DIR).iterdir()) == []
+
+
+def test_concurrent_duplicate_extensions_share_one_file(client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda name: upload(client, filename=name), ["a.mp4", "a.mkv"]))
+    assert all(result.status_code == 201 for result in results)
+    assert len({result.json()["id"] for result in results}) == 1
+    assert client.jobs.wait_idle()
+    assert len(list(Path(api.VIDEO_DIR).iterdir())) == 1
+    assert len(PIPELINE_CALLS) == 1
+
+
+def test_reupload_restores_missing_playback_without_reindexing(client):
+    vid = upload(client).json()["id"]
+    assert client.jobs.wait_idle()
+    Path(store.get_video(vid)["path"]).unlink()
+    assert upload(client, filename="restored.mkv").status_code == 201
+    assert client.get(f"/api/videos/{vid}/file").content == b"VIDEO-BYTES-1"
+    assert len(PIPELINE_CALLS) == 1
+
+
 def test_different_videos_with_same_name_do_not_collide(client):
     a = upload(client, b"AAA", "lecture.mp4").json()["id"]
     b = upload(client, b"BBB", "lecture.mp4").json()["id"]
@@ -51,10 +83,10 @@ def test_different_videos_with_same_name_do_not_collide(client):
 
 
 def test_processing_errors_are_reported_to_the_user(client):
-    vid = upload(client, b"NOAUDIO...", "silent-film.mp4").json()["id"]
+    vid = upload(client, b"CORRUPT...", "broken-file.mp4").json()["id"]
     client.jobs.wait_idle()
     v = client.get(f"/api/videos/{vid}").json()
-    assert v["status"] == "error" and "no audio track" in v["error"]
+    assert v["status"] == "error" and "could not be read" in v["error"]
 
     vid2 = upload(client, b"CRASH...", "broken.mp4").json()["id"]
     client.jobs.wait_idle()

@@ -27,11 +27,16 @@ No automated commits, pushes, or co-author metadata are part of this work.
   the verification browser timed out reaching the local fixture server; interactive
   browser validation remains a review-checkpoint limitation.
 
-## Phase 4: Operational consistency — pending
+## Phase 4: Operational consistency — complete
 
-- Reconcile historical documentation and dependency configuration.
-- Address recovery, duplicate-file cleanup, and visual-request lifecycle defects.
-- Correct benchmark accounting and document reproducible evaluation steps.
+- Mark historical guides and add current operations, documentation-index, and benchmarking guides.
+- Split core/visual dependency manifests while preserving the default install set;
+  record optional tested constraints without modifying installed packages.
+- Persist accepted jobs, resume incomplete stages, retain errors, and handle visual upgrades.
+- Serialize file lifecycle mutations; reuse duplicate extensions and restore missing playback.
+- Support audio-free visual indexing and clean empty frame-extraction work directories.
+- Correct benchmark denominators, missing-anchor accounting, and bounded video reads.
+- Preserve shared-link timestamps and ignore stale search responses.
 
 Later phases should remain reviewable independently. Their exact scope can be
 adjusted after each checkpoint.
@@ -46,3 +51,17 @@ adjusted after each checkpoint.
 - Existing Starlette test-client deprecation warning remains. Node emits its
   expected experimental VM-module warning for the optional frontend tests.
 - No real-model accuracy benchmark or live browser interaction was completed.
+
+## Phase 4 verification checkpoint
+
+- 67 Python tests and 3 Node module tests passed.
+- JavaScript syntax, Git whitespace, and declared dependency-version checks passed.
+- The existing two-video library was checked read-only; SQLite integrity was OK.
+- A pre-existing OpenTelemetry conflict remains in the local environment and is
+  documented in operations.md; no installed packages were changed.
+- The Starlette test-client deprecation and Node VM-module experimental warnings remain.
+- No fresh real-model benchmark or interactive browser smoke test was completed.
+
+All four planned implementation phases are complete. Changes remain local for
+user review, commit, and push. The validation limits above are not claims of
+production readiness or freshly measured search accuracy.
