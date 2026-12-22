@@ -1,4 +1,4 @@
-from backend.processor import words_to_sentences
+from videorag.media.audio import words_to_sentences
 
 
 def _words(spec):

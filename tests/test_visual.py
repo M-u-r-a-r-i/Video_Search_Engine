@@ -1,6 +1,6 @@
 import numpy as np
 
-from backend.visual import clean_ocr_lines, select_keyframes
+from videorag.media.visual import clean_ocr_lines, select_keyframes
 
 
 def _frame(value):

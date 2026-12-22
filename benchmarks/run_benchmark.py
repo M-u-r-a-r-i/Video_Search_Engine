@@ -34,7 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("VIDEORAG_DATA_DIR", os.path.join(HERE, ".cache"))
 sys.path.insert(0, os.path.dirname(HERE))
 
-from backend import jobs, processor, store  # noqa: E402  (env var must be set first)
+from videorag.services import jobs
+from videorag.search import store  # noqa: E402  (env var must be set first)
 
 ON_THE_SECOND = 5.0
 SCREEN_TOLERANCE = 3.0

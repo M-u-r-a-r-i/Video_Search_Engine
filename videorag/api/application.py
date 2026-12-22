@@ -24,9 +24,9 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend import store
-from backend.jobs import JobManager
-from backend.paths import FRAMES_DIR, ROOT, VIDEO_DIR
+from videorag.search import store
+from videorag.services.jobs import JobManager
+from videorag.config import FRAMES_DIR, ROOT, VIDEO_DIR
 
 WEB_DIR = os.path.join(ROOT, "web")
 ALLOWED_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}

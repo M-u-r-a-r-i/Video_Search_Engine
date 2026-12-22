@@ -19,7 +19,7 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from backend.paths import DATA_DIR, DB_PATH
+from videorag.config import DATA_DIR, DB_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS frames_fts USING fts5(text, video_id UNINDEXE
 """
 
 # ---------------------------------------------------------------------------
-# Models (loaded once per process; Streamlit runs sessions on threads)
+# Models (loaded once per process; requests may run on different threads)
 # ---------------------------------------------------------------------------
 _model_lock = threading.Lock()
 _embed_model = None
@@ -137,7 +137,7 @@ def _rerank(query: str, texts: list[str]) -> list[float]:
 def _connect():
     """Yield a connection inside one transaction, then close it.
 
-    A fresh connection per call keeps this safe across Streamlit's threads.
+    A fresh connection per call avoids sharing connections across request threads.
     The transaction commits on success and rolls back on any exception.
     """
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -587,7 +587,7 @@ def _video_frames(conn: sqlite3.Connection, video_id: str) -> dict:
 
 
 def _clip_text(query: str) -> np.ndarray:
-    from backend import visual
+    from videorag.media import visual
     return visual.embed_text(query)
 
 

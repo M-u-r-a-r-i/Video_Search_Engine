@@ -3,8 +3,8 @@ import re
 import numpy as np
 import pytest
 
-import backend.store as store
-from backend.store import build_chunks, fts_query, group_sections, is_topic_query, rrf_fuse
+import videorag.search.store as store
+from videorag.search.store import build_chunks, fts_query, group_sections, is_topic_query, rrf_fuse
 
 VOCAB_DIM = 512
 

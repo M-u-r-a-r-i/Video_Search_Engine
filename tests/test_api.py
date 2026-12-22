@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-import backend.api as api
-import backend.store as store
-from backend.jobs import JobManager
-from backend.processor import ProcessingError
+import videorag.api.application as api
+import videorag.search.store as store
+from videorag.services.jobs import JobManager
+from videorag.media.audio import ProcessingError
 from test_store import LECTURE, _fake_embed, _fake_rerank
 
 

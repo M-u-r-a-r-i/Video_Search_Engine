@@ -25,7 +25,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from backend.processor import FFMPEG_CMD, ProcessingError, check_ffmpeg
+from videorag.media.audio import FFMPEG_CMD, ProcessingError, check_ffmpeg
 
 logger = logging.getLogger(__name__)
 

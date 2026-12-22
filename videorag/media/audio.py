@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 from faster_whisper import WhisperModel
 
-from backend.paths import TEMP_DIR
+from videorag.config import TEMP_DIR
 
 logger = logging.getLogger(__name__)
 

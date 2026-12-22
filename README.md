@@ -69,6 +69,7 @@ python run.py
 ```
 
 Your browser opens **http://127.0.0.1:8000**. Press `Ctrl+C` in the terminal to stop.
+You can also start the app with `python -m videorag`.
 Use `python run.py --port 9000` for another port, or `--no-browser` to skip opening a tab.
 
 > ⏳ **First run** downloads the models (Whisper, MPNet, cross-encoder).
@@ -187,9 +188,9 @@ Query   ─► on-screen text: keyword + meaning ─► rerank   |   pictures: C
            only if a frame clearly stands out from the rest of the video ─► "Shown on screen"
 ```
 
-The website is a small FastAPI server (`backend/api.py`) with a JSON API and a plain HTML/CSS/JS
+The website is a small FastAPI server (`videorag/api/application.py`) with a JSON API and a plain HTML/CSS/JS
 frontend (`web/`, no build step). Videos are processed one at a time on a background worker
-(`backend/jobs.py`) while the page polls their progress. API docs: http://127.0.0.1:8000/api/docs
+(`videorag/services/jobs.py`) while the page polls their progress. API docs: http://127.0.0.1:8000/api/docs
 
 ---
 
@@ -197,17 +198,20 @@ frontend (`web/`, no build step). Videos are processed one at a time on a backgr
 
 ```
 Video_Search_Engine/
-├── run.py                    # start the website: python run.py
-├── web/                      # frontend: index.html, app.js, styles.css (no build step)
-├── backend/
-│   ├── api.py                # FastAPI server: upload, library, video streaming, search
-│   ├── jobs.py               # background processing queue with progress
-│   ├── processor.py          # ffmpeg audio extraction + Whisper → timestamped sentences
-│   ├── visual.py             # optional: key frames, OCR, CLIP embeddings
-│   ├── store.py              # SQLite index, hybrid search, reranking, sections, pinpointing
-│   └── paths.py              # where runtime data lives
-├── benchmarks/               # accuracy benchmark + question set
-├── tests/                    # unit + API tests (pytest)
+├── run.py                    # compatibility entry point: python run.py
+├── videorag/
+│   ├── __main__.py           # alternative entry point: python -m videorag
+│   ├── cli.py                # command-line startup and model warm-up
+│   ├── config.py             # runtime data paths
+│   ├── api/application.py    # FastAPI application and HTTP endpoints
+│   ├── services/jobs.py      # background processing orchestration
+│   ├── media/audio.py        # FFmpeg and Whisper transcription
+│   ├── media/visual.py       # key frames, OCR, and CLIP
+│   └── search/store.py       # SQLite indexes and hybrid retrieval
+├── web/                      # HTML/CSS/JS, no build step
+├── tests/                    # unit and API tests
+├── benchmarks/               # accuracy runner and query datasets
+├── docs/                     # architecture and restructuring notes
 └── requirements.txt
 ```
 
@@ -241,3 +245,6 @@ Python · FastAPI · FFmpeg · faster-whisper · sentence-transformers · CLIP �
 - Search across a whole course of lectures at once
 - Course-vocabulary hints so Whisper hears technical terms correctly
 - Whisper model-size selector (accuracy vs speed)
+
+Developer architecture: [docs/architecture.md](docs/architecture.md).
+Phase plan: [docs/restructuring.md](docs/restructuring.md).

@@ -12,8 +12,9 @@ import threading
 import time
 from collections.abc import Callable
 
-from backend import processor, store
-from backend.paths import FRAMES_DIR
+from videorag.media import audio as processor
+from videorag.search import store
+from videorag.config import FRAMES_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ def process_video(video_id: str, path: str, name: str, report: Reporter, *,
         finally:
             processor.cleanup_audio(video_id)
     if visual:
-        from backend import visual as vis
+        from videorag.media import visual as vis
         video = store.get_video(video_id)
         duration = video["duration"] if video else processor.probe_video(path)["duration"]
         thumbs = os.path.join(FRAMES_DIR, video_id)
