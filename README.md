@@ -207,8 +207,10 @@ Video_Search_Engine/
 │   ├── services/jobs.py      # background processing orchestration
 │   ├── media/audio.py        # FFmpeg and Whisper transcription
 │   ├── media/visual.py       # key frames, OCR, and CLIP
-│   └── search/store.py       # SQLite indexes and hybrid retrieval
-├── web/                      # HTML/CSS/JS, no build step
+│   ├── media/tools.py        # shared FFmpeg discovery and processing errors
+│   ├── search/               # index preparation, models, settings, ranking
+│   └── storage/              # SQLite schema, repository, and index caches
+├── web/                      # HTML/CSS and modular JS, no build step
 ├── tests/                    # unit and API tests
 ├── benchmarks/               # accuracy runner and query datasets
 ├── docs/                     # architecture and restructuring notes
@@ -226,6 +228,8 @@ visual search. Set `VIDEORAG_DATA_DIR` to store it elsewhere.
 ```bash
 pip install -r requirements-dev.txt
 pytest
+# Optional frontend module checks (requires Node.js):
+node --experimental-vm-modules --test tests/frontend.test.mjs
 ```
 
 The tests replace the ML models and Whisper with simple stand-ins, so they run in seconds while

@@ -1,178 +1,49 @@
-"""
-store.py
-SQLite-backed lecture index and search.
+"""Index preparation and hybrid retrieval, independent of SQL persistence."""
 
-Indexing:  sentences -> overlapping sentence-aligned chunks -> embeddings,
-           stored in one SQLite file (plus an FTS5 keyword index).
-Search:    keyword (BM25) + meaning (embeddings) candidates, fused with
-           reciprocal-rank fusion, reranked by a cross-encoder, then each hit is
-           pinpointed to the single sentence that best answers the query.
-"""
-
-import os
 import re
-import sqlite3
-import threading
-import time
-import logging
-from contextlib import contextmanager
-
 import numpy as np
 
-from videorag.config import DATA_DIR, DB_PATH
+from videorag.storage import repository
+from videorag.storage.database import connect as _connect
+from videorag.storage.repository import is_indexed, get_video, list_videos, delete_video, has_visual
+from videorag.search.models import _embed, _rerank
+from videorag.search.settings import (
+    CHUNK_TARGET_SECONDS,
+    CHUNK_MAX_SECONDS,
+    CANDIDATES,
+    RRF_K,
+    STRONG_SCORE,
+    MIN_SCORE,
+    LEAD_IN_SECONDS,
+    DEDUPE_SECONDS,
+    RELEVANT_SCORE,
+    EXPAND_ROUNDS,
+    SECTION_BONUS,
+    TOPIC_MAX_WORDS,
+    TOPIC_START_MARGIN,
+    EXPLAINED_MIN_SECONDS,
+    VISUAL_CANDIDATES,
+    CLIP_MIN_SIMILARITY,
+    CLIP_MIN_Z,
+    CLIP_STRONG_Z,
+    FRAME_LEAD_IN,
+)
 
-logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-EMBED_MODEL_NAME = "all-mpnet-base-v2"
-RERANKER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-12-v2"
-
-CHUNK_TARGET_SECONDS = 20.0   # grow a chunk until it covers about this much speech
-CHUNK_MAX_SECONDS = 30.0      # ...but never beyond this
-CANDIDATES = 25               # chunks passed from retrieval to the reranker
-RRF_K = 60                    # reciprocal-rank-fusion constant
-STRONG_SCORE = 1.5            # reranker logit at/above which a match is "strong"
-MIN_SCORE = -6.0              # below this a chunk is unrelated and is dropped
-LEAD_IN_SECONDS = 1.0         # jump slightly before the sentence starts
-DEDUPE_SECONDS = 20.0         # results whose jump points are closer are merged
-RELEVANT_SCORE = 0.0          # reranker logit at/above which a passage is "about" the query
-EXPAND_ROUNDS = 3             # rounds of scoring neighbours to find a section's full extent
-SECTION_BONUS = 1.0           # topic searches: rank boost per extra passage in a section (max 3)
-TOPIC_MAX_WORDS = 3           # short non-question searches are treated as topics
-TOPIC_START_MARGIN = 2.5      # topic jump = first sentence scoring within this of the best
-EXPLAINED_MIN_SECONDS = 60.0  # a section this long is an explanation, shorter is a mention
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS videos (
-    id         TEXT PRIMARY KEY,
-    name       TEXT NOT NULL,
-    path       TEXT NOT NULL,
-    duration   REAL NOT NULL,
-    indexed_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sentences (
-    video_id TEXT    NOT NULL,
-    idx      INTEGER NOT NULL,
-    start    REAL    NOT NULL,
-    end      REAL    NOT NULL,
-    text     TEXT    NOT NULL,
-    PRIMARY KEY (video_id, idx)
-);
-CREATE TABLE IF NOT EXISTS chunks (
-    id         INTEGER PRIMARY KEY,
-    video_id   TEXT    NOT NULL,
-    first_sent INTEGER NOT NULL,
-    last_sent  INTEGER NOT NULL,
-    start      REAL    NOT NULL,
-    end        REAL    NOT NULL,
-    text       TEXT    NOT NULL,
-    embedding  BLOB    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS chunks_video ON chunks(video_id);
-CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, video_id UNINDEXED);
-
--- Optional visual index (only for videos where the user enabled it).
-CREATE TABLE IF NOT EXISTS visual_index (
-    video_id   TEXT PRIMARY KEY,
-    frames     INTEGER NOT NULL,
-    indexed_at REAL    NOT NULL
-);
-CREATE TABLE IF NOT EXISTS frames (
-    id             INTEGER PRIMARY KEY,
-    video_id       TEXT    NOT NULL,
-    idx            INTEGER NOT NULL,
-    start          REAL    NOT NULL,
-    end            REAL    NOT NULL,
-    text           TEXT    NOT NULL,
-    text_embedding BLOB,
-    clip_embedding BLOB    NOT NULL
-);
-CREATE INDEX IF NOT EXISTS frames_video ON frames(video_id);
-CREATE VIRTUAL TABLE IF NOT EXISTS frames_fts USING fts5(text, video_id UNINDEXED);
-"""
-
-# ---------------------------------------------------------------------------
-# Models (loaded once per process; requests may run on different threads)
-# ---------------------------------------------------------------------------
-_model_lock = threading.Lock()
-_embed_model = None
-_reranker = None
+def index_video(video_id: str, name: str, path: str, duration: float, sentences: list[dict]) -> int:
+    """Prepare passage embeddings, then persist the complete index atomically."""
+    chunks = build_chunks(sentences)
+    embeddings = _embed([c["text"] for c in chunks]) if chunks else None
+    return repository.index_video(video_id, name, path, duration, sentences, chunks, embeddings)
 
 
-def _get_embed_model():
-    global _embed_model
-    with _model_lock:
-        if _embed_model is None:
-            from sentence_transformers import SentenceTransformer
-            _embed_model = SentenceTransformer(EMBED_MODEL_NAME)
-    return _embed_model
+def index_frames(video_id: str, frames: list[dict]) -> int:
+    """Prepare OCR embeddings before opening a write transaction."""
+    texts = [f["text"] for f in frames]
+    with_text = [i for i, text in enumerate(texts) if text]
+    vectors = dict(zip(with_text, _embed([texts[i] for i in with_text]))) if with_text else {}
+    return repository.index_frames(video_id, frames, vectors)
 
 
-def _get_reranker():
-    global _reranker
-    with _model_lock:
-        if _reranker is None:
-            from sentence_transformers import CrossEncoder
-            _reranker = CrossEncoder(RERANKER_MODEL_NAME)
-    return _reranker
-
-
-def _embed(texts: list[str]) -> np.ndarray:
-    vecs = _get_embed_model().encode(texts, normalize_embeddings=True)
-    return np.asarray(vecs, dtype=np.float32)
-
-
-def _rerank(query: str, texts: list[str]) -> list[float]:
-    if not texts:
-        return []
-    return [float(s) for s in _get_reranker().predict([[query, t] for t in texts])]
-
-
-# ---------------------------------------------------------------------------
-# Database
-# ---------------------------------------------------------------------------
-@contextmanager
-def _connect():
-    """Yield a connection inside one transaction, then close it.
-
-    A fresh connection per call avoids sharing connections across request threads.
-    The transaction commits on success and rolls back on any exception.
-    """
-    os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.executescript(_SCHEMA)
-        with conn:
-            yield conn
-    finally:
-        conn.close()
-
-
-# Per-video embedding matrices, so a search does not re-read every blob.
-_emb_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-_emb_cache_lock = threading.Lock()
-
-
-def _video_embeddings(conn: sqlite3.Connection, video_id: str) -> tuple[np.ndarray, np.ndarray]:
-    with _emb_cache_lock:
-        if video_id not in _emb_cache:
-            rows = conn.execute(
-                "SELECT id, embedding FROM chunks WHERE video_id = ? ORDER BY id",
-                (video_id,),
-            ).fetchall()
-            ids = np.array([r["id"] for r in rows], dtype=np.int64)
-            mat = (np.vstack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
-                   if rows else np.zeros((0, 0), dtype=np.float32))
-            _emb_cache[video_id] = (ids, mat)
-        return _emb_cache[video_id]
-
-
-# ---------------------------------------------------------------------------
-# Chunking
-# ---------------------------------------------------------------------------
 def build_chunks(
     sentences: list[dict],
     target: float = CHUNK_TARGET_SECONDS,
@@ -210,103 +81,6 @@ def build_chunks(
     return chunks
 
 
-# ---------------------------------------------------------------------------
-# Library API
-# ---------------------------------------------------------------------------
-def is_indexed(video_id: str) -> bool:
-    with _connect() as conn:
-        return conn.execute("SELECT 1 FROM videos WHERE id = ?", (video_id,)).fetchone() is not None
-
-
-def get_video(video_id: str) -> dict | None:
-    with _connect() as conn:
-        row = conn.execute("SELECT * FROM videos WHERE id = ?", (video_id,)).fetchone()
-        if row is None:
-            return None
-        video = dict(row)
-        video["chunks"] = conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE video_id = ?", (video_id,)
-        ).fetchone()[0]
-        video["visual"] = conn.execute(
-            "SELECT 1 FROM visual_index WHERE video_id = ?", (video_id,)
-        ).fetchone() is not None
-        return video
-
-
-def list_videos() -> list[dict]:
-    """All indexed videos, newest first, with their passage counts."""
-    with _connect() as conn:
-        return [dict(r) for r in conn.execute(
-            "SELECT v.id, v.name, v.path, v.duration, v.indexed_at,"
-            "       (SELECT COUNT(*) FROM chunks c WHERE c.video_id = v.id) AS chunks,"
-            "       EXISTS (SELECT 1 FROM visual_index x WHERE x.video_id = v.id) AS visual"
-            " FROM videos v ORDER BY v.indexed_at DESC"
-        )]
-
-
-def delete_video(video_id: str) -> None:
-    with _connect() as conn:
-        _delete_rows(conn, video_id)
-        _delete_frames(conn, video_id)
-    with _emb_cache_lock:
-        _emb_cache.pop(video_id, None)
-        _frame_cache.pop(video_id, None)
-
-
-def _delete_rows(conn: sqlite3.Connection, video_id: str) -> None:
-    conn.execute("DELETE FROM chunks_fts WHERE video_id = ?", (video_id,))
-    conn.execute("DELETE FROM chunks WHERE video_id = ?", (video_id,))
-    conn.execute("DELETE FROM sentences WHERE video_id = ?", (video_id,))
-    conn.execute("DELETE FROM videos WHERE id = ?", (video_id,))
-
-
-def index_video(
-    video_id: str,
-    name: str,
-    path: str,
-    duration: float,
-    sentences: list[dict],
-) -> int:
-    """Store a transcribed video. All-or-nothing: a crash leaves no partial index.
-
-    A video with no speech is still recorded (with zero chunks) so it is not
-    re-processed on every upload.
-
-    Returns:
-        Number of chunks indexed.
-    """
-    chunks = build_chunks(sentences)
-    embeddings = _embed([c["text"] for c in chunks]) if chunks else None
-
-    with _connect() as conn:  # one transaction: all rows land, or none do
-        _delete_rows(conn, video_id)
-        conn.execute(
-            "INSERT INTO videos (id, name, path, duration, indexed_at) VALUES (?, ?, ?, ?, ?)",
-            (video_id, name, path, duration, time.time()),
-        )
-        conn.executemany(
-            "INSERT INTO sentences (video_id, idx, start, end, text) VALUES (?, ?, ?, ?, ?)",
-            [(video_id, i, s["start"], s["end"], s["text"]) for i, s in enumerate(sentences)],
-        )
-        for c, emb in zip(chunks, embeddings if embeddings is not None else []):
-            cur = conn.execute(
-                "INSERT INTO chunks (video_id, first_sent, last_sent, start, end, text, embedding)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (video_id, c["first_sent"], c["last_sent"], c["start"], c["end"],
-                 c["text"], emb.tobytes()),
-            )
-            conn.execute(
-                "INSERT INTO chunks_fts (rowid, text, video_id) VALUES (?, ?, ?)",
-                (cur.lastrowid, c["text"], video_id),
-            )
-    with _emb_cache_lock:
-        _emb_cache.pop(video_id, None)
-    return len(chunks)
-
-
-# ---------------------------------------------------------------------------
-# Search
-# ---------------------------------------------------------------------------
 def fts_query(query: str) -> str:
     """Turn free text into a safe FTS5 query: any word may match (OR)."""
     words = re.findall(r"\w+", query.lower())
@@ -326,16 +100,11 @@ def _keyword_candidates(conn, video_id: str, query: str, limit: int) -> list[int
     q = fts_query(query)
     if not q:
         return []
-    rows = conn.execute(
-        "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? AND video_id = ?"
-        " ORDER BY bm25(chunks_fts) LIMIT ?",
-        (q, video_id, limit),
-    ).fetchall()
-    return [r[0] for r in rows]
+    return repository.keyword_ids(conn, video_id, q, limit)
 
 
 def _meaning_candidates(conn, video_id: str, query: str, limit: int) -> list[int]:
-    ids, mat = _video_embeddings(conn, video_id)
+    ids, mat = repository.video_embeddings(conn, video_id)
     if len(ids) == 0:
         return []
     sims = mat @ _embed([query])[0]
@@ -348,6 +117,7 @@ _QUESTION_WORDS = {
     "is", "are", "was", "were", "do", "does", "did", "can", "could",
     "should", "would", "will",
 }
+
 _TOPIC_PREFIXES = ("explain", "define", "describe", "overview of", "introduction to",
                    "intro to", "about")
 
@@ -385,9 +155,6 @@ def group_sections(chunks: list[dict], max_gap: int = 1) -> list[list[dict]]:
     return sections
 
 
-_CHUNK_COLS = "id, first_sent, last_sent, start, end, text"
-
-
 def _score_chunks(conn, video_id: str, query: str) -> dict[int, dict]:
     """Retrieve candidate chunks, rerank them, and grow relevant runs outward.
 
@@ -403,11 +170,7 @@ def _score_chunks(conn, video_id: str, query: str) -> dict[int, dict]:
     for _ in range(1 + EXPAND_ROUNDS):
         if not to_score:
             break
-        marks = ",".join("?" * len(to_score))
-        rows = [dict(r) for r in conn.execute(
-            f"SELECT {_CHUNK_COLS} FROM chunks WHERE video_id = ? AND id IN ({marks})",
-            (video_id, *to_score),
-        )]
+        rows = repository.chunks_by_ids(conn, video_id, to_score)
         for c, score in zip(rows, _rerank(query, [c["text"] for c in rows])):
             c["score"] = score
             scored[c["id"]] = c
@@ -473,10 +236,7 @@ def search(video_id: str, query: str, top_k: int = 5) -> list[dict]:
         for sec in sections:
             pool = sec[:2] if topic else [max(sec, key=lambda c: c["score"])]
             lo, hi = min(c["first_sent"] for c in pool), max(c["last_sent"] for c in pool)
-            sents_by_sec.append([dict(r) for r in conn.execute(
-                "SELECT idx, start, text FROM sentences WHERE video_id = ? AND idx BETWEEN ? AND ?"
-                " ORDER BY idx", (video_id, lo, hi),
-            )])
+            sents_by_sec.append(repository.sentences_between(conn, video_id, lo, hi))
 
     flat = [s for sents in sents_by_sec for s in sents]
     for s, score in zip(flat, _rerank(query, [s["text"] for s in flat])):
@@ -512,80 +272,6 @@ def search(video_id: str, query: str, top_k: int = 5) -> list[dict]:
     return results
 
 
-# ---------------------------------------------------------------------------
-# Visual index (optional): key frames with on-screen text and CLIP embeddings
-# ---------------------------------------------------------------------------
-VISUAL_CANDIDATES = 15        # OCR frames passed to the reranker
-CLIP_MIN_SIMILARITY = 0.25    # CLIP cosine below this is never a match
-CLIP_MIN_Z = 2.5              # ...and the frame must stand out from the rest of the video
-CLIP_STRONG_Z = 4.5           # CLIP is overconfident on frames with look-alike words, so "strong" is rare
-FRAME_LEAD_IN = 0.5
-
-_frame_cache: dict[str, dict] = {}
-
-
-def _delete_frames(conn: sqlite3.Connection, video_id: str) -> None:
-    conn.execute("DELETE FROM frames_fts WHERE video_id = ?", (video_id,))
-    conn.execute("DELETE FROM frames WHERE video_id = ?", (video_id,))
-    conn.execute("DELETE FROM visual_index WHERE video_id = ?", (video_id,))
-
-
-def has_visual(video_id: str) -> bool:
-    with _connect() as conn:
-        return conn.execute("SELECT 1 FROM visual_index WHERE video_id = ?",
-                            (video_id,)).fetchone() is not None
-
-
-def index_frames(video_id: str, frames: list[dict]) -> int:
-    """Store key frames ``[{start, end, text, embedding}]``. All-or-nothing.
-
-    A frame's ``idx`` is its position, which is also its thumbnail's name.
-    """
-    texts = [f["text"] for f in frames]
-    with_text = [i for i, t in enumerate(texts) if t]
-    text_vecs = dict(zip(with_text, _embed([texts[i] for i in with_text]))) if with_text else {}
-
-    with _connect() as conn:
-        _delete_frames(conn, video_id)
-        for i, f in enumerate(frames):
-            tv = text_vecs.get(i)
-            cur = conn.execute(
-                "INSERT INTO frames (video_id, idx, start, end, text, text_embedding, clip_embedding)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (video_id, i, f["start"], f["end"], f["text"],
-                 tv.tobytes() if tv is not None else None,
-                 np.asarray(f["embedding"], dtype=np.float32).tobytes()),
-            )
-            if f["text"]:
-                conn.execute("INSERT INTO frames_fts (rowid, text, video_id) VALUES (?, ?, ?)",
-                             (cur.lastrowid, f["text"], video_id))
-        conn.execute("INSERT INTO visual_index (video_id, frames, indexed_at) VALUES (?, ?, ?)",
-                     (video_id, len(frames), time.time()))
-    with _emb_cache_lock:
-        _frame_cache.pop(video_id, None)
-    return len(frames)
-
-
-def _video_frames(conn: sqlite3.Connection, video_id: str) -> dict:
-    with _emb_cache_lock:
-        if video_id not in _frame_cache:
-            rows = [dict(r) for r in conn.execute(
-                "SELECT id, idx, start, end, text, text_embedding, clip_embedding"
-                " FROM frames WHERE video_id = ? ORDER BY idx", (video_id,))]
-            clip = (np.vstack([np.frombuffer(r["clip_embedding"], dtype=np.float32) for r in rows])
-                    if rows else np.zeros((0, 0), dtype=np.float32))
-            text_rows = [r for r in rows if r["text_embedding"] is not None]
-            text_mat = (np.vstack([np.frombuffer(r["text_embedding"], dtype=np.float32) for r in text_rows])
-                        if text_rows else np.zeros((0, 0), dtype=np.float32))
-            for r in rows:
-                del r["clip_embedding"], r["text_embedding"]
-            _frame_cache[video_id] = {
-                "rows": rows, "by_id": {r["id"]: r for r in rows}, "clip": clip,
-                "text_ids": [r["id"] for r in text_rows], "text": text_mat,
-            }
-        return _frame_cache[video_id]
-
-
 def _clip_text(query: str) -> np.ndarray:
     from videorag.media import visual
     return visual.embed_text(query)
@@ -607,13 +293,11 @@ def search_visual(video_id: str, query: str, top_k: int = 4) -> list[dict]:
     if not query:
         return []
     with _connect() as conn:
-        data = _video_frames(conn, video_id)
+        data = repository.video_frames(conn, video_id)
         if not data["rows"]:
             return []
         q = fts_query(query)
-        keyword = [r[0] for r in conn.execute(
-            "SELECT rowid FROM frames_fts WHERE frames_fts MATCH ? AND video_id = ?"
-            " ORDER BY bm25(frames_fts) LIMIT ?", (q, video_id, VISUAL_CANDIDATES))] if q else []
+        keyword = repository.keyword_ids(conn, video_id, q, VISUAL_CANDIDATES, frames=True)
 
     # On-screen text: keyword + meaning candidates, reranked like speech.
     meaning: list[int] = []

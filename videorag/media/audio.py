@@ -1,19 +1,18 @@
 """
-processor.py
+audio.py
 Audio extraction (ffmpeg) and speech-to-text with word-level timestamps
 (faster-whisper), turned into timestamped sentences.
 """
 
 import os
-import shutil
 import subprocess
-import sys
 import logging
 from collections.abc import Callable
 
 from faster_whisper import WhisperModel
 
 from videorag.config import TEMP_DIR
+from videorag.media.tools import FFMPEG_CMD, FFPROBE_CMD, ProcessingError, check_ffmpeg
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +27,6 @@ WHISPER_MODEL_SIZE = "base"
 MAX_SENTENCE_SECONDS = 15.0
 MAX_SENTENCE_WORDS = 40
 SENTENCE_END = (".", "?", "!")
-
-
-class ProcessingError(Exception):
-    """A user-facing problem with the input video or the environment."""
 
 
 # ---------------------------------------------------------------------------
@@ -72,43 +67,6 @@ def _get_whisper_model() -> WhisperModel:
                 WHISPER_MODEL_SIZE, device="cpu", compute_type="int8"
             )
     return _whisper_model
-
-
-# ---------------------------------------------------------------------------
-# Resolve ffmpeg / ffprobe (Windows PATH may not be refreshed in this process)
-# ---------------------------------------------------------------------------
-def _find_tool(name: str) -> str | None:
-    """Return the absolute path to an ffmpeg-suite executable, or None."""
-    found = shutil.which(name)
-    if found:
-        return found
-
-    # On Windows the current process may have inherited a stale PATH.
-    # Read the *live* User + Machine PATH from the registry and search there.
-    if sys.platform == "win32":
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment") as key:
-                machine = winreg.QueryValueEx(key, "Path")[0]
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
-                user = winreg.QueryValueEx(key, "Path")[0]
-            return shutil.which(name, path=f"{machine};{user}")
-        except OSError:
-            logger.debug("Registry PATH lookup for %s failed", name, exc_info=True)
-    return None
-
-
-FFMPEG_CMD = _find_tool("ffmpeg")
-FFPROBE_CMD = _find_tool("ffprobe")
-
-
-def check_ffmpeg() -> None:
-    """Raise :class:`ProcessingError` if ffmpeg/ffprobe are not installed."""
-    if not FFMPEG_CMD or not FFPROBE_CMD:
-        raise ProcessingError(
-            "FFmpeg was not found. Install it (see the README) and restart the app."
-        )
 
 
 # ---------------------------------------------------------------------------

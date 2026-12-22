@@ -13,6 +13,9 @@ The VideoRAG web server: a small JSON API plus the static website.
     DELETE /api/videos/{id}           remove a video and its index
 """
 
+import asyncio
+from contextlib import asynccontextmanager
+
 import hashlib
 import mimetypes
 import os
@@ -26,12 +29,10 @@ from fastapi.staticfiles import StaticFiles
 
 from videorag.search import store
 from videorag.services.jobs import JobManager
-from videorag.config import FRAMES_DIR, ROOT, VIDEO_DIR
+from videorag.config import FRAMES_DIR, WEB_DIR, VIDEO_DIR
 
-WEB_DIR = os.path.join(ROOT, "web")
 ALLOWED_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
 VIDEO_ID = re.compile(r"^[0-9a-f]{16}$")
-UPLOAD_CHUNK = 1024 * 1024
 
 
 def _check_id(video_id: str) -> None:
@@ -40,8 +41,18 @@ def _check_id(video_id: str) -> None:
 
 
 def create_app(jobs: JobManager | None = None) -> FastAPI:
-    app = FastAPI(title="VideoRAG", docs_url="/api/docs", redoc_url=None)
-    app.state.jobs = jobs or JobManager()
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        manager = jobs if jobs is not None else JobManager()
+        app.state.jobs = manager
+        manager.start()
+        try:
+            yield
+        finally:
+            # Drain accepted work without blocking the event loop during shutdown.
+            await asyncio.to_thread(manager.shutdown)
+
+    app = FastAPI(title="VideoRAG", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
 
     def _status(video_id: str) -> dict | None:
         """Merge what the index knows with what the job queue knows."""

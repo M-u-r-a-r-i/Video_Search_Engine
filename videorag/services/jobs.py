@@ -70,11 +70,40 @@ class JobManager:
 
     def __init__(self, pipeline: Callable[..., None] = process_video):
         self._pipeline = pipeline
-        self._queue: queue.Queue[str] = queue.Queue()
+        self._queue: queue.Queue[str | None] = queue.Queue()
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
-        self._thread = threading.Thread(target=self._run, name="videorag-worker", daemon=True)
-        self._thread.start()
+        self._thread: threading.Thread | None = None
+        self._closed = False
+
+    def _start_locked(self) -> None:
+        if self._closed:
+            raise RuntimeError("The processing queue is closed")
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="videorag-worker", daemon=True)
+            self._thread.start()
+
+    def start(self) -> None:
+        """Start once; construction itself does not create a worker."""
+        with self._lock:
+            self._start_locked()
+
+    def shutdown(self, timeout: float | None = None) -> bool:
+        """Reject new work, drain accepted jobs, then join the worker.
+
+        A timeout returns False if processing is still running; it does not
+        interrupt media processing. Calling again can wait for completion.
+        """
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                if self._thread is not None:
+                    self._queue.put(None)
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
 
     def submit(self, video_id: str, path: str, name: str, *,
                audio: bool = True, visual: bool = False) -> dict:
@@ -83,6 +112,7 @@ class JobManager:
         ``audio=False, visual=True`` adds visual search to an indexed video.
         """
         with self._lock:
+            self._start_locked()
             job = self._jobs.get(video_id)
             if job and job["status"] in ("queued", "processing"):
                 return dict(job)
@@ -93,8 +123,8 @@ class JobManager:
                 "audio": audio, "visual": visual,
             }
             self._jobs[video_id] = job
-        self._queue.put(video_id)
-        return dict(job)
+            self._queue.put(video_id)
+            return dict(job)
 
     def get(self, video_id: str) -> dict | None:
         with self._lock:
@@ -114,8 +144,8 @@ class JobManager:
 
     def wait_idle(self, timeout: float = 30.0) -> bool:
         """Block until every queued job has finished (used by tests)."""
-        end = time.time() + timeout
-        while time.time() < end:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
             if self._queue.unfinished_tasks == 0:
                 return True
             time.sleep(0.02)
@@ -130,6 +160,8 @@ class JobManager:
         while True:
             video_id = self._queue.get()
             try:
+                if video_id is None:
+                    return
                 job = self.get(video_id)
                 self._update(video_id, status="processing", stage="Starting", progress=0.0)
 

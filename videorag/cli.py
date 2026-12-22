@@ -16,10 +16,10 @@ import uvicorn
 
 def _warm_up_models() -> None:
     """Load the search models in the background so the first search is fast."""
-    from videorag.search import store
+    from videorag.search import models, store
     try:
-        store._get_embed_model()
-        store._get_reranker()
+        models._get_embed_model()
+        models._get_reranker()
         # CLIP is only needed (and only downloaded) once a lecture uses visual search.
         if any(v["visual"] for v in store.list_videos()):
             from videorag.media import visual

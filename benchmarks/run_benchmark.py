@@ -34,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("VIDEORAG_DATA_DIR", os.path.join(HERE, ".cache"))
 sys.path.insert(0, os.path.dirname(HERE))
 
+from videorag.storage.repository import transcript
 from videorag.services import jobs
 from videorag.search import store  # noqa: E402  (env var must be set first)
 
@@ -81,9 +82,7 @@ def main(video_path: str, queries_path: str, visual: bool) -> None:
     with open(queries_path, encoding="utf-8") as f:
         spec = json.load(f)
     video_id = _index(video_path, visual)
-    with store._connect() as conn:
-        sentences = [dict(r) for r in conn.execute(
-            "SELECT start, end, text FROM sentences WHERE video_id = ? ORDER BY idx", (video_id,))]
+    sentences = transcript(video_id)
 
     kinds = ("normal", "topic", "exact")
     tally = {k: {"second": 0, "passage": 0, "top5": 0, "combined": 0, "n": 0} for k in kinds}
